@@ -45,21 +45,19 @@
     Restaura o snapshot informado (nome da pasta ou 'latest') para
     -RestoreTarget (padrão: <origem>_restaurado). Restaurar sobre a própria
     origem usa /MIR, remove o que foi criado depois do snapshot e pede
-    confirmação (use -Force para pular).
+    confirmação (use -Force para pular). O destino não pode ser igual a, nem
+    estar dentro do snapshot, e o snapshot não pode estar dentro do destino.
 
 .PARAMETER Verify
     Depois da cópia, confere origem e destino: segunda passagem do robocopy em
     modo lista (local) e 'rclone check --one-way' (nuvem). Diferenças geram o
     código de saída 17.
 
-.PARAMETER RunAsAdmin
-    Reexecuta o script elevado (UAC) e devolve o código de saída do processo
-    filho. Útil com -BackupMode.
-
-.PARAMETER RegisterTask
-    Registra a tarefa no Agendador de Tarefas com os parâmetros atuais e
-    encerra sem copiar nada. Combine com -Custom (ou -CloudCustom) para
-    informar origem, destino e horário na hora do registro.
+.PARAMETER BackupMode
+    Usa /ZB (modo de backup) para copiar arquivos abertos ou bloqueados.
+    Exige o privilégio 'Arquivos de Backup e Restauração': sem ele o robocopy
+    aborta com código 16, por isso não é o padrão. Combine com -RunAsAdmin
+    (execução direta) ou com -RegisterTask (tarefa agendada com '/RL HIGHEST').
 
 .PARAMETER Custom
     Pergunta origem, destino e filtros antes de executar (usado pelo menu.bat).
@@ -160,6 +158,31 @@ function ConvertTo-NormalizedPath {
         $full = $full.TrimEnd([char]'\', [char]'/')
     }
     return $full
+}
+
+function Get-EffectiveExcludeFiles {
+    param([string[]]$ExcludeFiles = @())
+
+    return @(@($script:DefaultJunkPatterns) + @($ExcludeFiles) |
+        Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Assert-RestoreTarget {
+    param(
+        [Parameter(Mandatory)][string]$SnapshotPath,
+        [Parameter(Mandatory)][string]$TargetPath,
+        [string]$BackupDestination = ''
+    )
+
+    if (Test-PathInside -Parent $SnapshotPath -Child $TargetPath) {
+        throw "O destino da restauração não pode ser igual a, nem estar dentro do snapshot: $TargetPath"
+    }
+    if (Test-PathInside -Parent $TargetPath -Child $SnapshotPath) {
+        throw "O snapshot não pode estar dentro do destino da restauração: $SnapshotPath"
+    }
+    if ($BackupDestination -and (Test-PathInside -Parent $BackupDestination -Child $TargetPath)) {
+        throw "O destino da restauração não pode ficar dentro da pasta de snapshots ($BackupDestination): $TargetPath"
+    }
 }
 
 function Test-PathInside {
@@ -729,14 +752,13 @@ function ConvertTo-TaskDays {
     return $result.ToArray()
 }
 
-function Install-BackupTask {
-    [CmdletBinding(SupportsShouldProcess = $true)]
+function Get-BackupTaskCreateArguments {
     param(
         [Parameter(Mandatory)][string]$TaskName,
-        [Parameter(Mandatory)][string]$Description,
         [string[]]$ScheduleArguments = @(),
         [Parameter(Mandatory)][string]$ScriptPath,
-        [string[]]$Arguments = @()
+        [string[]]$Arguments = @(),
+        [switch]$HighestPrivileges
     )
 
     $commandLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $ScriptPath + '"'
@@ -747,7 +769,30 @@ function Install-BackupTask {
         $commandLine += ' ' + ($quoted -join ' ')
     }
 
-    $schtasksArguments = @('/Create', '/TN', $TaskName) + @($ScheduleArguments) + @('/TR', $commandLine, '/F')
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($item in (@('/Create', '/TN', $TaskName) + @($ScheduleArguments))) { $list.Add($item) }
+    if ($HighestPrivileges) {
+        $list.Add('/RL')
+        $list.Add('HIGHEST')
+    }
+    foreach ($item in @('/TR', $commandLine, '/F')) { $list.Add($item) }
+
+    return ,$list.ToArray()
+}
+
+function Install-BackupTask {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory)][string]$TaskName,
+        [Parameter(Mandatory)][string]$Description,
+        [string[]]$ScheduleArguments = @(),
+        [Parameter(Mandatory)][string]$ScriptPath,
+        [string[]]$Arguments = @(),
+        [switch]$HighestPrivileges
+    )
+
+    $schtasksArguments = Get-BackupTaskCreateArguments -TaskName $TaskName -ScheduleArguments $ScheduleArguments `
+        -ScriptPath $ScriptPath -Arguments $Arguments -HighestPrivileges:$HighestPrivileges
     $preview = 'schtasks ' + ($schtasksArguments -join ' ')
 
     if (-not $PSCmdlet.ShouldProcess($TaskName, "registrar tarefa ($Description): $preview")) {
@@ -1083,17 +1128,7 @@ function Invoke-BackupMain {
         if ($answer) { $destinationPath = $answer }
 
         if ($RegisterTask) {
-            $answer = Read-ValueOrEmpty "Horário no formato HH:mm [$taskTime]: "
-            if ($answer) {
-                $normalized = ConvertTo-TaskTime -Text $answer
-                while (-not $normalized) {
-                    Write-Warning "Horário inválido: '$answer'. Use HH:mm, por exemplo 20:00."
-                    $answer = Read-ValueOrEmpty "Horário no formato HH:mm [$taskTime]: "
-                    if (-not $answer) { $normalized = $taskTime }
-                    else { $normalized = ConvertTo-TaskTime -Text $answer }
-                }
-                $taskTime = $normalized
-            }
+            $taskTime = Read-TaskTime -Default $taskTime
 
             $taskDaysValue = @(Read-TaskDays -Default $taskDaysValue)
             $taskEveryHoursValue = Read-TaskEveryHours -Default $taskEveryHoursValue
@@ -1126,17 +1161,7 @@ function Invoke-BackupMain {
         if ($answer) { $excludeFilesList = @(ConvertTo-PatternList $answer) }
 
         if ($RegisterTask) {
-            $answer = Read-ValueOrEmpty "Horário no formato HH:mm [$taskTime]: "
-            if ($answer) {
-                $normalized = ConvertTo-TaskTime -Text $answer
-                while (-not $normalized) {
-                    Write-Warning "Horário inválido: '$answer'. Use HH:mm, por exemplo 20:00."
-                    $answer = Read-ValueOrEmpty "Horário no formato HH:mm [$taskTime]: "
-                    if (-not $answer) { $normalized = $taskTime }
-                    else { $normalized = ConvertTo-TaskTime -Text $answer }
-                }
-                $taskTime = $normalized
-            }
+            $taskTime = Read-TaskTime -Default $taskTime
 
             $taskDaysValue = @(Read-TaskDays -Default $taskDaysValue)
             $taskEveryHoursValue = Read-TaskEveryHours -Default $taskEveryHoursValue
@@ -1183,6 +1208,7 @@ function Invoke-BackupMain {
         $targetPath = $RestoreTarget
         if (-not $targetPath) { $targetPath = $sourceFull + '_restaurado' }
         $targetFull = ConvertTo-NormalizedPath -Path $targetPath
+        Assert-RestoreTarget -SnapshotPath $snapshotPath -TargetPath $targetFull -BackupDestination $destinationFull
 
         $restoreMirror = [string]::Equals($targetFull, $sourceFull, [System.StringComparison]::OrdinalIgnoreCase)
         if ($restoreMirror -and -not $Force -and -not $isDryRun) {
@@ -1281,8 +1307,30 @@ function Invoke-BackupMain {
         $scheduleArguments = @(Get-TaskScheduleArgumentList -Time $taskTime -Days $taskDaysValue -EveryHours $taskEveryHoursValue)
         $scheduleDescription = Get-TaskScheduleDescription -Time $taskTime -Days $taskDaysValue -EveryHours $taskEveryHoursValue
 
+        $registerArguments = @('-RegisterTask') + $taskArguments
+        if ($taskNameValue -ne 'Backup de Documentos') { $registerArguments += @('-TaskName', $taskNameValue) }
+        $registerArguments += @('-TaskTime', $taskTime)
+        if ($taskDaysValue.Count -gt 0) { $registerArguments += @('-TaskDays', ($taskDaysValue -join ',')) }
+        if ($taskEveryHoursValue -gt 0) { $registerArguments += @('-TaskEveryHours', "$taskEveryHoursValue") }
+
+        if ($backupModeOn -and -not $isDryRun -and -not (Test-IsElevated)) {
+            Write-Host 'A tarefa usa -BackupMode (/ZB): registrando com elevação (UAC)...'
+            try {
+                $registerExit = Invoke-ElevatedBackup -Arguments $registerArguments
+            }
+            catch {
+                Write-Host "ERRO: $($_.Exception.Message)" -ForegroundColor Red
+                Set-BackupExitCode -Code 1
+                return
+            }
+
+            Set-BackupExitCode -Code $registerExit
+            return
+        }
+
         Install-BackupTask -TaskName $taskNameValue -Description $scheduleDescription `
-            -ScheduleArguments $scheduleArguments -ScriptPath $PSCommandPath -Arguments $taskArguments
+            -ScheduleArguments $scheduleArguments -ScriptPath $PSCommandPath -Arguments $taskArguments `
+            -HighestPrivileges:$backupModeOn
         return
     }
 
@@ -1389,6 +1437,8 @@ function Invoke-BackupMain {
             }
         }
 
+        $excludeFilesEffective = @(Get-EffectiveExcludeFiles -ExcludeFiles $excludeFilesList)
+
         $modeLabel = 'incremental (/E /XO)'
         if ($mirrorMode) { $modeLabel = 'espelhamento (/MIR)' }
         if ($snapshotMode) { $modeLabel = 'versionado (snapshots datados)' }
@@ -1411,7 +1461,7 @@ function Invoke-BackupMain {
 
             $robocopyArguments = Get-RobocopyArgumentList -Source $sourceFull -Destination $copyTarget `
                 -Mirror:$mirrorMode -DryRun:$isDryRun -BackupMode:$backupModeOn `
-                -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesList -IncludeFiles $includeFilesList `
+                -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesEffective -IncludeFiles $includeFilesList `
                 -LogPath $logForWrite
 
             & robocopy @robocopyArguments
@@ -1429,7 +1479,7 @@ function Invoke-BackupMain {
             if ($verifyOn -and -not $isDryRun -and $robocopyExit -lt 8) {
                 $verifyArguments = Get-RobocopyArgumentList -Source $sourceFull -Destination $copyTarget `
                     -Mirror:$mirrorMode -DryRun -BackupMode:$backupModeOn `
-                    -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesList -IncludeFiles $includeFilesList
+                    -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesEffective -IncludeFiles $includeFilesList
 
                 & robocopy @verifyArguments | Out-Null
                 $verifyExit = $LASTEXITCODE
@@ -1454,9 +1504,6 @@ function Invoke-BackupMain {
                 Set-BackupExitCode -Code 1
             }
             else {
-                $cloudExcludeFiles = @(@($script:DefaultJunkPatterns) + @($excludeFilesList) |
-                    Where-Object { $_ } | Select-Object -Unique)
-
                 $backupDir = ''
                 if ($snapshotMode) {
                     $backupDir = Get-RcloneBackupDir -Remote $remote
@@ -1467,7 +1514,7 @@ function Invoke-BackupMain {
 
                 $rcloneArguments = Get-RcloneArgumentList -Source $sourceFull -Remote $remote `
                     -Mirror:$mirrorMode -DryRun:$isDryRun `
-                    -ExcludeDirs $excludeDirsList -ExcludeFiles $cloudExcludeFiles -IncludeFiles $includeFilesList `
+                    -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesEffective -IncludeFiles $includeFilesList `
                     -LogPath $logForWrite -BackupDir $backupDir
 
                 & rclone @rcloneArguments
@@ -1483,7 +1530,7 @@ function Invoke-BackupMain {
 
                 if ($verifyOn -and -not $isDryRun -and $rcloneExit -eq 0) {
                     $checkArguments = Get-RcloneCheckArgumentList -Source $sourceFull -Remote $remote `
-                        -ExcludeDirs $excludeDirsList -ExcludeFiles $cloudExcludeFiles -IncludeFiles $includeFilesList
+                        -ExcludeDirs $excludeDirsList -ExcludeFiles $excludeFilesEffective -IncludeFiles $includeFilesList
 
                     & rclone @checkArguments
                     $checkExit = $LASTEXITCODE

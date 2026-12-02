@@ -43,6 +43,32 @@ Describe 'Test-PathInside' {
     }
 }
 
+Describe 'Get-EffectiveExcludeFiles' {
+    It 'inclui os padroes de lixo seguros por padrao' {
+        $list = @(Get-EffectiveExcludeFiles)
+        ($list -contains '~$*') | Should Be $true
+        ($list -contains '*.tmp') | Should Be $true
+        ($list -contains 'Thumbs.db') | Should Be $true
+        ($list -contains 'desktop.ini') | Should Be $true
+    }
+
+    It 'soma os padroes informados sem duplicar' {
+        $list = @(Get-EffectiveExcludeFiles -ExcludeFiles @('*.bak', 'Thumbs.db', '', $null))
+        ($list -contains '*.bak') | Should Be $true
+        @($list | Where-Object { $_ -eq 'Thumbs.db' }).Count | Should Be 1
+        @($list | Where-Object { -not $_ }).Count | Should Be 0
+    }
+
+    It 'entrega os padroes ao robocopy via /XF' {
+        $argumentList = Get-RobocopyArgumentList -Source 'C:\src' -Destination 'D:\dst' `
+            -ExcludeFiles (Get-EffectiveExcludeFiles)
+        $index = [array]::IndexOf($argumentList, '/XF')
+        ($index -ge 0) | Should Be $true
+        ($argumentList -contains 'Thumbs.db') | Should Be $true
+        ($argumentList -contains 'desktop.ini') | Should Be $true
+    }
+}
+
 Describe 'Get-RobocopyStatusDetail' {
     It 'descreve codigo zero' {
         Get-RobocopyStatusDetail -ExitCode 0 | Should Be 'sem alterações'
@@ -287,6 +313,26 @@ Describe 'Get-TaskScheduleArgumentList' {
     }
 }
 
+Describe 'Get-BackupTaskCreateArguments' {
+    It 'nao eleva a tarefa por padrao' {
+        $argumentList = Get-BackupTaskCreateArguments -TaskName 'Backup' `
+            -ScheduleArguments @('/SC', 'DAILY') -ScriptPath 'C:\b\BackupDocuments.ps1'
+        ($argumentList -contains '/RL') | Should Be $false
+        ($argumentList -contains 'HIGHEST') | Should Be $false
+        ($argumentList -contains '/F') | Should Be $true
+    }
+
+    It 'usa /RL HIGHEST quando pedido' {
+        $argumentList = Get-BackupTaskCreateArguments -TaskName 'Backup' `
+            -ScheduleArguments @('/SC', 'DAILY') -ScriptPath 'C:\b\BackupDocuments.ps1' `
+            -Arguments @('-Source', 'C:\Docs', '-BackupMode') -HighestPrivileges
+        $index = [array]::IndexOf($argumentList, '/RL')
+        ($index -ge 0) | Should Be $true
+        $argumentList[$index + 1] | Should Be 'HIGHEST'
+        (($argumentList -join ' ') -match '-BackupMode') | Should Be $true
+    }
+}
+
 Describe 'Get-TaskScheduleDescription' {
     It 'descreve tarefa diaria' {
         Get-TaskScheduleDescription -Time '20:00' | Should Match 'todos os dias'
@@ -380,6 +426,34 @@ Describe 'Remove-OldBackupSnapshots por idade' {
 
         (Test-Path -LiteralPath (Join-Path $dest '2000-01-01_000000')) | Should Be $false
         (Test-Path -LiteralPath (Join-Path $dest $current)) | Should Be $true
+    }
+}
+
+Describe 'Assert-RestoreTarget' {
+    It 'aceita destino separado do snapshot' {
+        { Assert-RestoreTarget -SnapshotPath 'C:\Backup\Documents\2026-12-01_200000' -TargetPath 'D:\Restaurado' } | Should Not Throw
+    }
+
+    It 'recusa destino dentro do snapshot' {
+        { Assert-RestoreTarget -SnapshotPath 'C:\Backup\Documents\2026-12-01_200000' -TargetPath 'C:\Backup\Documents\2026-12-01_200000\Restaurado' } | Should Throw
+    }
+
+    It 'recusa destino igual ao snapshot' {
+        { Assert-RestoreTarget -SnapshotPath 'C:\Backup\s' -TargetPath 'c:\BACKUP\S' } | Should Throw
+    }
+
+    It 'recusa snapshot dentro do destino' {
+        { Assert-RestoreTarget -SnapshotPath 'D:\Restaurado\2026-12-01_200000' -TargetPath 'D:\Restaurado' } | Should Throw
+    }
+
+    It 'recusa destino dentro da pasta de snapshots' {
+        { Assert-RestoreTarget -SnapshotPath 'C:\Backup\Documents\2026-12-01_200000' `
+                -TargetPath 'C:\Backup\Documents\restaurado' -BackupDestination 'C:\Backup\Documents' } | Should Throw
+    }
+
+    It 'aceita destino fora da pasta de snapshots' {
+        { Assert-RestoreTarget -SnapshotPath 'C:\Backup\Documents\2026-12-01_200000' `
+                -TargetPath 'C:\Backup2\restaurado' -BackupDestination 'C:\Backup\Documents' } | Should Not Throw
     }
 }
 

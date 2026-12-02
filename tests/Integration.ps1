@@ -112,6 +112,20 @@ try {
     $result = Invoke-Backup @('-Source', $src, '-Destination', $dstFiltro, '-ExcludeDirs', 'Temp', '-LogPath', $log)
     Test-Check 'pasta excluída não é copiada' (-not (Test-Path -LiteralPath (Join-Path $dstFiltro 'Temp'))) $result.Output
 
+    # --- padrões de lixo valem também no robocopy ---
+    Set-Content -LiteralPath (Join-Path $src '~$rascunho.docx') -Value 'lock'
+    Set-Content -LiteralPath (Join-Path $src 'Thumbs.db') -Value 'cache'
+    Set-Content -LiteralPath (Join-Path $src 'desktop.ini') -Value 'ini'
+    Set-Content -LiteralPath (Join-Path $src 'nota.tmp') -Value 'tmp'
+    $dstLixo = Join-Path $tempRoot 'dst-lixo'
+    $result = Invoke-Backup @('-Source', $src, '-Destination', $dstLixo, '-LogPath', $log)
+    Test-Check 'lixo do Office/sistema não é copiado localmente' `
+        ($result.Exit -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $dstLixo '~$rascunho.docx')) -and
+            -not (Test-Path -LiteralPath (Join-Path $dstLixo 'Thumbs.db')) -and
+            -not (Test-Path -LiteralPath (Join-Path $dstLixo 'desktop.ini')) -and
+            -not (Test-Path -LiteralPath (Join-Path $dstLixo 'nota.tmp')) -and
+            (Test-Path -LiteralPath (Join-Path $dstLixo 'a.txt'))) $result.Output
+
     # --- espelho ---
     Set-Content -LiteralPath (Join-Path $dst 'extra.txt') -Value 'extra'
     $result = Invoke-Backup @('-Source', $src, '-Destination', $dst, '-Mirror', '-LogPath', $log)
@@ -151,6 +165,10 @@ try {
     Test-Check 'restauração exata sobre a origem remove o que veio depois' `
         (-not (Test-Path -LiteralPath (Join-Path $src 'depois-do-snapshot.txt'))) $result.Output
 
+    $result = Invoke-Backup @('-Source', $src, '-Destination', $dstSnap, '-RestoreSnapshot', 'latest', '-RestoreTarget', (Join-Path $dstSnap 'restaurado'), '-Force', '-LogPath', $log)
+    Test-Check 'restauração dentro do destino do backup é recusada' `
+        ($result.Exit -ne 0 -and -not (Test-Path -LiteralPath (Join-Path $dstSnap 'restaurado'))) $result.Output
+
     # --- agendamento (sem criar tarefa) ---
     $result = Invoke-Backup @('-RegisterTask', '-Source', $src, '-Destination', $dst, '-TaskTime', '07:30', '-TaskDays', 'seg,qua', '-WhatIf', '-LogPath', $log)
     Test-Check 'tarefa semanal monta /SC WEEKLY /D MON,WED' `
@@ -159,6 +177,10 @@ try {
     $result = Invoke-Backup @('-RegisterTask', '-Source', $src, '-Destination', $dst, '-TaskEveryHours', '4', '-TaskTime', '08:00', '-WhatIf', '-LogPath', $log)
     Test-Check 'tarefa por hora monta /SC HOURLY /MO 4' `
         ($result.Output -match '/SC HOURLY' -and $result.Output -match '/MO 4') $result.Output
+
+    $result = Invoke-Backup @('-RegisterTask', '-Source', $src, '-Destination', $dst, '-BackupMode', '-TaskTime', '07:30', '-WhatIf', '-LogPath', $log)
+    Test-Check 'tarefa com -BackupMode pede /RL HIGHEST' `
+        ($result.Output -match '/RL HIGHEST' -and $result.Output -notmatch 'Solicitando privil') $result.Output
 
     # --- perfis ---
     $profileSource = Join-Path $tempRoot 'perfil-src'
