@@ -121,6 +121,12 @@ sem apagar nada. Se o destino for a própria origem, a restauração é exata
 (`/MIR`): arquivos criados depois do snapshot são removidos e o script pede
 confirmação (`-Force` pula a pergunta, `-WhatIf` apenas simula).
 
+Antes de copiar, o destino da restauração é validado: ele não pode ser igual a
+nem estar dentro do snapshot (cópia recursiva), o snapshot não pode estar
+dentro do destino (o `/MIR` apagaria o próprio snapshot) e o destino não pode
+ficar dentro da pasta de snapshots, para não misturar a restauração com o
+backup.
+
 ### Execução elevada
 
 `-BackupMode` (`/ZB`) exige o privilégio *Arquivos de Backup e Restauração*.
@@ -130,6 +136,13 @@ processo elevado:
 ```powershell
 .\BackupDocuments.ps1 -RunAsAdmin -BackupMode
 ```
+
+Numa tarefa agendada a regra é a mesma, mas o `-RunAsAdmin` não é necessário:
+com `-RegisterTask -BackupMode` o script pede elevação antes de criar a tarefa
+e a registra com `/RL HIGHEST` (Executar com privilégios mais altos). Sem
+`-BackupMode` a tarefa continua sendo criada como usuário comum, sem
+`/RL HIGHEST` — assim o agendamento funciona mesmo em conta sem privilégios de
+administrador.
 
 ### Filtros
 
@@ -204,7 +217,7 @@ Com `-Custom`, depois de origem/destino/horário o script pergunta os dias
 `ter`, `qua`, `qui`, `sex`, `sab`, `dom`, os nomes completos em português e as
 abreviações em inglês (`mon`, `tue`, ...); o `schtasks` recebe `MON,WED,...`.
 Use `-WhatIf` junto de `-RegisterTask` para ver o comando completo sem criar
-a tarefa.
+a tarefa (nem pedir elevação).
 
 O comando registrado é `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
 "<caminho>\BackupDocuments.ps1" <parâmetros>`. Use `-WhatIf` junto com
@@ -225,7 +238,7 @@ ambiente para o `pause` final não travar a execução.
 | `-Source` | `$HOME\Documents` | Pasta de origem (ou arquivo, com `-CloudOnly`). |
 | `-Destination` | `C:\Backup\Documents` | Pasta de destino local. |
 | `-ExcludeDirs` | `Imagens`, `Pictures`, `Videos`, `Music`, `Músicas` | Nomes de pastas ignoradas (`/XD` e `--exclude`). |
-| `-ExcludeFiles` | vazio (`@()`) | Padrões de arquivos ignorados (`/XF` e `--exclude`). No `rclone` também são excluídos `~$*`, `*.tmp`, `Thumbs.db` e `desktop.ini`. |
+| `-ExcludeFiles` | vazio (`@()`) | Padrões de arquivos ignorados (`/XF` e `--exclude`). Nos dois motores também são excluídos, por padrão, `~$*`, `*.tmp`, `Thumbs.db` e `desktop.ini` (arquivos temporários do Office, do sistema e afins), somados aos padrões informados. |
 | `-IncludeFiles` | vazio (`@()`) | Padrões de arquivos incluídos (`/IF` e `--include`). |
 | `-LogPath` | `%TEMP%\BackupDocuments.log` | Arquivo de log. Use `""` para desativar. |
 | `-MaxLogSizeMB` | `5` | Tamanho máximo do log antes de rotacionar. Use `0` para desativar. |
@@ -236,14 +249,14 @@ ambiente para o `pause` final não travar a execução.
 | `-ListOnly` | desligado | Adiciona `/L` ao `robocopy` e `--dry-run` ao `rclone` (também aceita `-WhatIf`). |
 | `-Mirror` | desligado | `/MIR` no `robocopy` e `sync` no `rclone`. Remove extras no destino. |
 | `-Snapshot` | desligado | Grava uma pasta datada por execução; na nuvem usa `--backup-dir`. |
-| `-BackupMode` | desligado | Troca `/Z` por `/ZB` para copiar arquivos abertos. Exige privilégio de backup (conta administrativa); sem ele o robocopy falha com código 16. |
+| `-BackupMode` | desligado | Troca `/Z` por `/ZB` para copiar arquivos abertos. Exige privilégio de backup (conta administrativa); sem ele o robocopy falha com código 16. Com `-RegisterTask`, a tarefa é criada elevada e com `/RL HIGHEST`. |
 | `-Notify` | desligado | Notifica ao final (BurntToast, `msg.exe` ou console). |
 | `-RcloneRemote` | vazio | Destino remoto do `rclone` (ex.: `gdrive:Backup/Documents`). Sem `-CloudOnly`, o backup local também é feito. |
 | `-CloudOnly` | desligado | Executa apenas o `rclone` (padrão `gdrive:Backup/Documents`). |
 | `-Custom` | desligado | Pergunta origem, destino e filtros antes de executar. |
 | `-CloudCustom` | desligado | Pergunta origem, destino remoto e filtros e usa apenas `rclone`. |
 | `-Verify` | desligado | Confere origem e destino ao final; diferenças devolvem `17`. |
-| `-RunAsAdmin` | desligado | Reexecuta elevado via UAC e propaga o código de saída. |
+| `-RunAsAdmin` | desligado | Reexecuta elevado via UAC e propaga o código de saída. Desnecessário com `-RegisterTask`. |
 | `-Profile` | vazio | Carrega configuração do arquivo de perfis. |
 | `-ConfigPath` | `backup.profiles.json` | Arquivo de perfis (ao lado do script). |
 | `-ListProfiles` | desligado | Lista os perfis e encerra. |
@@ -269,7 +282,7 @@ ambiente para o `pause` final não travar a execução.
 - `/R:2` e `/W:5`: limitam tentativas e espera entre elas.
 - `/XO`: não sobrescreve arquivos mais novos no destino (modo padrão).
 - `/XJ`: ignora junções e pontos de junção.
-- `/XD`, `/XF`: excluem pastas e arquivos.
+- `/XD`, `/XF`: excluem pastas e arquivos (o `/XF` recebe também `~$*`, `*.tmp`, `Thumbs.db` e `desktop.ini`).
 - `/IF`: inclui apenas os padrões informados em `-IncludeFiles`.
 - `/L`: apenas lista, sem copiar.
 - `/LOG+` e `/TEE`: gravam o log e também mostram a saída no console.
@@ -338,6 +351,8 @@ instalado.
 - O script não contém caminhos pessoais, tokens ou senhas.
 - O destino não pode ser igual a, estar dentro de, nem conter a origem; isso
   evita cópia recursiva e evita que `/MIR` apague a origem.
+- Na restauração o destino também não pode coincidir com o snapshot nem
+  conter o snapshot: a validação roda antes de qualquer cópia.
 - Logs e arquivos temporários são ignorados pelo Git.
 - Prefira um destino de backup fora do disco ou da pasta de origem.
 
@@ -353,7 +368,11 @@ instalado.
   duas coisas na mesma execução).
 - `-BackupMode` (`/ZB`) só funciona com o privilégio *Arquivos de Backup e
   Restauração*; em conta comum o robocopy retorna 16 sem copiar nada. Por isso o
-  padrão continua sendo `/Z`; use `-RunAsAdmin` para elevar.
+  padrão continua sendo `/Z`; use `-RunAsAdmin` para elevar na execução direta ou
+  `-RegisterTask -BackupMode` para agendar com `/RL HIGHEST`.
+- Os padrões de lixo (`~$*`, `*.tmp`, `Thumbs.db`, `desktop.ini`) valem nos
+  dois motores desde a mesma versão; se algum `.tmp` for importante, renomeie-o
+  ou copie-o à parte.
 - `-RestoreSnapshot` sobre a própria origem é destrutivo por definição (o destino
   fica igual ao snapshot). Rode com `-WhatIf` antes e prefira uma pasta separada
   quando quiser recuperar apenas alguns arquivos.
