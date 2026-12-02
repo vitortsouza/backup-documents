@@ -21,12 +21,16 @@ echo   [7] Google Drive personalizado
 echo   [8] Backup versionado (-Snapshot)
 echo   [9] Backup com notificacao (-Notify)
 echo   [A] Abrir log padrao
-echo   [B] Agendar tarefa diaria (pergunta origem, destino e horario)
+echo   [B] Agendar tarefa (pergunta origem, destino, horario e dias)
+echo   [P] Executar perfil salvo (backup.profiles.json)
+echo   [R] Restaurar snapshot
 echo   [0] Sair
 echo.
-choice /c 123456789AB0 /n /m "Escolha uma opcao: "
+choice /c 123456789ABPR0 /n /m "Escolha uma opcao: "
 
-if errorlevel 12 goto FIM
+if errorlevel 14 goto FIM
+if errorlevel 13 goto RESTAURAR
+if errorlevel 12 goto PERFIL
 if errorlevel 11 goto TAREFA
 if errorlevel 10 goto ABRIR_LOG
 if errorlevel 9 goto NOTIFICAR
@@ -82,6 +86,20 @@ goto MENU
 
 :TAREFA
 call :RUN -RegisterTask -Custom -Notify
+goto MENU
+
+:PERFIL
+echo.
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_PATH%" -ListProfiles
+echo.
+set "PROFILE_NAME="
+set /p "PROFILE_NAME=Nome do perfil (Enter cancela): "
+if not defined PROFILE_NAME goto MENU
+call :RUN -Profile "%PROFILE_NAME%"
+goto MENU
+
+:RESTAURAR
+call :RUN -RestoreCustom -Notify
 goto MENU
 
 :ABRIR_LOG

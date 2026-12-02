@@ -240,6 +240,173 @@ Describe 'ConvertTo-TaskTime' {
     }
 }
 
+Describe 'ConvertTo-TaskDays' {
+    It 'traduz nomes em portugues para o schtasks' {
+        $days = @(ConvertTo-TaskDays -Days @('seg', 'qua', 'sex'))
+        ($days -join ',') | Should Be 'MON,WED,FRI'
+    }
+
+    It 'aceita nomes completos e ingleses' {
+        $days = @(ConvertTo-TaskDays -Days @('segunda-feira', 'sunday'))
+        ($days -join ',') | Should Be 'MON,SUN'
+    }
+
+    It 'separa lista em uma string e remove duplicados' {
+        $days = @(ConvertTo-TaskDays -Days @('seg,ter,seg'))
+        ($days -join ',') | Should Be 'MON,TUE'
+    }
+
+    It 'devolve vazio sem dias' {
+        @(ConvertTo-TaskDays -Days @()).Count | Should Be 0
+    }
+
+    It 'recusa dia invalido' {
+        { ConvertTo-TaskDays -Days @('feriado') } | Should Throw
+    }
+}
+
+Describe 'Get-TaskScheduleArgumentList' {
+    It 'usa DAILY por padrao' {
+        $argumentList = @(Get-TaskScheduleArgumentList -Time '20:00')
+        ($argumentList -contains 'DAILY') | Should Be $true
+        ($argumentList -contains '/ST') | Should Be $true
+        ($argumentList -contains '20:00') | Should Be $true
+    }
+
+    It 'usa WEEKLY com os dias' {
+        $argumentList = @(Get-TaskScheduleArgumentList -Time '07:30' -Days @('seg', 'qua'))
+        ($argumentList -contains 'WEEKLY') | Should Be $true
+        ($argumentList -contains 'MON,WED') | Should Be $true
+    }
+
+    It 'usa HOURLY com intervalo' {
+        $argumentList = @(Get-TaskScheduleArgumentList -Time '08:00' -EveryHours 4)
+        ($argumentList -contains 'HOURLY') | Should Be $true
+        ($argumentList -contains '/MO') | Should Be $true
+        ($argumentList -contains '4') | Should Be $true
+    }
+}
+
+Describe 'Get-TaskScheduleDescription' {
+    It 'descreve tarefa diaria' {
+        Get-TaskScheduleDescription -Time '20:00' | Should Match 'todos os dias'
+    }
+
+    It 'descreve tarefa semanal' {
+        Get-TaskScheduleDescription -Time '07:30' -Days @('seg', 'qua') | Should Match 'MON, WED'
+    }
+
+    It 'descreve tarefa por hora' {
+        Get-TaskScheduleDescription -Time '08:00' -EveryHours 4 | Should Match 'a cada 4 hora'
+    }
+}
+
+Describe 'Perfis de backup' {
+    It 'lista os nomes do arquivo' {
+        $path = Join-Path $TestDrive 'profiles.json'
+        Set-Content -LiteralPath $path -Encoding UTF8 -Value '{"trabalho": {"source": "C:\\a"}, "pessoal": {"source": "C:\\b"}}'
+
+        $names = @(Get-BackupProfileNames -Path $path)
+
+        $names.Count | Should Be 2
+        ($names -contains 'trabalho') | Should Be $true
+    }
+
+    It 'devolve o valor do perfil com padrao de reserva' {
+        $path = Join-Path $TestDrive 'profiles2.json'
+        Set-Content -LiteralPath $path -Encoding UTF8 -Value '{"trabalho": {"source": "C:\\a", "keepSnapshots": 3}}'
+
+        $profile = Get-BackupProfile -Path $path -Name 'trabalho'
+
+        Get-ProfileValue -Profile $profile -Name 'source' -Default '' | Should Be 'C:\a'
+        Get-ProfileValue -Profile $profile -Name 'keepSnapshots' -Default 0 | Should Be 3
+        Get-ProfileValue -Profile $profile -Name 'naoExiste' -Default 'x' | Should Be 'x'
+    }
+
+    It 'falha com mensagem clara para perfil inexistente' {
+        $path = Join-Path $TestDrive 'profiles3.json'
+        Set-Content -LiteralPath $path -Encoding UTF8 -Value '{"trabalho": {"source": "C:\\a"}}'
+
+        { Get-BackupProfile -Path $path -Name 'outro' } | Should Throw
+    }
+
+    It 'prioriza o parametro informado na linha de comando' {
+        $profile = [pscustomobject]@{ source = 'do-perfil' }
+
+        Get-EffectiveValue -Settings $profile -Key 'source' -Bound $true -Value 'da-linha' | Should Be 'da-linha'
+        Get-EffectiveValue -Settings $profile -Key 'source' -Bound $false -Value 'da-linha' | Should Be 'do-perfil'
+    }
+}
+
+Describe 'Get-RestoreSourcePath' {
+    It 'usa o snapshot mais recente com latest' {
+        $dest = Join-Path $TestDrive 'restore-dest'
+        New-Item -ItemType Directory -Path (Join-Path $dest '2026-01-01_010101') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $dest '2026-02-02_020202') -Force | Out-Null
+
+        (Split-Path -Leaf (Get-RestoreSourcePath -Destination $dest -Name 'latest')) | Should Be '2026-02-02_020202'
+    }
+
+    It 'aceita nome exato' {
+        $dest = Join-Path $TestDrive 'restore-dest-2'
+        New-Item -ItemType Directory -Path (Join-Path $dest '2026-01-01_010101') -Force | Out-Null
+
+        (Split-Path -Leaf (Get-RestoreSourcePath -Destination $dest -Name '2026-01-01_010101')) | Should Be '2026-01-01_010101'
+    }
+
+    It 'falha quando o snapshot pedido nao existe' {
+        $dest = Join-Path $TestDrive 'restore-dest-3'
+        New-Item -ItemType Directory -Path (Join-Path $dest '2026-01-01_010101') -Force | Out-Null
+
+        { Get-RestoreSourcePath -Destination $dest -Name '2026-05-05_050505' } | Should Throw
+    }
+
+    It 'falha quando nao ha snapshots' {
+        $dest = Join-Path $TestDrive 'restore-vazio'
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+
+        { Get-RestoreSourcePath -Destination $dest -Name 'latest' } | Should Throw
+    }
+}
+
+Describe 'Remove-OldBackupSnapshots por idade' {
+    It 'remove snapshots mais antigos que N dias' {
+        $dest = Join-Path $TestDrive 'dias'
+        New-Item -ItemType Directory -Path (Join-Path $dest '2000-01-01_000000') -Force | Out-Null
+        $current = Get-SnapshotName
+        New-Item -ItemType Directory -Path (Join-Path $dest $current) -Force | Out-Null
+
+        Remove-OldBackupSnapshots -Destination $dest -Keep 10 -KeepDays 5
+
+        (Test-Path -LiteralPath (Join-Path $dest '2000-01-01_000000')) | Should Be $false
+        (Test-Path -LiteralPath (Join-Path $dest $current)) | Should Be $true
+    }
+}
+
+Describe 'Get-RcloneCheckArgumentList' {
+    It 'usa check com --one-way' {
+        $argumentList = Get-RcloneCheckArgumentList -Source 'C:\src' -Remote 'gdrive:Backup'
+        $argumentList[0] | Should Be 'check'
+        ($argumentList -contains '--one-way') | Should Be $true
+    }
+
+    It 'aplica os mesmos filtros da copia' {
+        $argumentList = Get-RcloneCheckArgumentList -Source 'C:\src' -Remote 'gdrive:Backup' -ExcludeDirs 'Temp' -IncludeFiles '*.pdf'
+        ($argumentList -contains 'Temp/**') | Should Be $true
+        ($argumentList -contains '*.pdf') | Should Be $true
+    }
+}
+
+Describe 'ConvertTo-QuotedArgument' {
+    It 'mantem argumento simples' {
+        ConvertTo-QuotedArgument -Value '-Snapshot' | Should Be '-Snapshot'
+    }
+
+    It 'aspas quando ha espacos' {
+        ConvertTo-QuotedArgument -Value 'C:\Minha Pasta\Docs' | Should Be '"C:\Minha Pasta\Docs"'
+    }
+}
+
 Describe 'New-BackupMutexName' {
     It 'gera nome valido e sem caracteres especiais' {
         $name = New-BackupMutexName -Key 'C:\Backup\Documents'

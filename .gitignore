@@ -1,5 +1,6 @@
 *.log
 *.log.*
+backup.profiles.json
 *.tmp
 Thumbs.db
 desktop.ini

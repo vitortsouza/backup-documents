@@ -1,0 +1,35 @@
+{
+  "trabalho": {
+    "description": "Documentos do trabalho, diário às 20:00",
+    "source": "D:\\Trabalho\\Documentos",
+    "destination": "E:\\Backup\\Trabalho",
+    "excludeDirs": ["Temp", "Cache"],
+    "excludeFiles": ["*.tmp"],
+    "includeFiles": [],
+    "snapshot": true,
+    "keepSnapshots": 10,
+    "snapshotKeepDays": 60,
+    "notify": true,
+    "verify": true,
+    "minFreeSpaceGB": 2,
+    "logPath": "E:\\Backup\\logs\\trabalho.log",
+    "taskName": "Backup Trabalho",
+    "taskTime": "20:00",
+    "taskDays": ["seg", "ter", "qua", "qui", "sex"],
+    "taskEveryHours": 0
+  },
+  "pessoal": {
+    "description": "Documentos pessoais + Google Drive, semanal",
+    "source": "C:\\Users\\SEU_USUARIO\\Documents",
+    "destination": "D:\\Backup\\Documentos",
+    "excludeDirs": ["Imagens", "Pictures", "Videos", "Music"],
+    "mirror": true,
+    "rcloneRemote": "gdrive:Backup/Documents",
+    "snapshot": true,
+    "keepSnapshots": 5,
+    "notify": true,
+    "taskTime": "09:00",
+    "taskDays": ["sab"],
+    "taskEveryHours": 0
+  }
+}

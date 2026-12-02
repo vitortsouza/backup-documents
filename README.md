@@ -1,6 +1,6 @@
 # Backup de Documentos (Windows)
 
-Script PowerShell para copiar a pasta de documentos do usuário para um destino local e/ou para a nuvem com `robocopy` e `rclone`, com modo versionado, verificação de espaço livre, log com rotação, notificação e agendamento.
+Script PowerShell para copiar a pasta de documentos do usuário para um destino local e/ou para a nuvem com `robocopy` e `rclone`, com modo versionado, restauração de snapshots, perfis salvos, verificação pós-cópia, controle de espaço livre, log com rotação, notificação e agendamento diário, semanal ou por hora.
 
 ## Requisitos
 
@@ -78,6 +78,59 @@ guardadas lá:
 .\BackupDocuments.ps1 -Snapshot -RcloneRemote "gdrive:Backup/Documents"
 ```
 
+### Perfis
+
+Caminhos e preferências podem ficar em `backup.profiles.json`, ao lado do
+script (o arquivo é ignorado pelo Git). Comece pelo exemplo:
+
+```powershell
+Copy-Item .\backup.profiles.example.json .\backup.profiles.json
+.\BackupDocuments.ps1 -ListProfiles
+.\BackupDocuments.ps1 -Profile trabalho
+.\BackupDocuments.ps1 -Profile trabalho -Source "D:\OutraPasta"   # a linha de comando vence
+```
+
+`-ConfigPath` aponta para outro arquivo. Chaves aceitas em cada perfil:
+`source`, `destination`, `excludeDirs`, `excludeFiles`, `includeFiles`, `mirror`,
+`snapshot`, `keepSnapshots`, `snapshotKeepDays`, `backupMode`, `notify`,
+`verify`, `cloudOnly`, `rcloneRemote`, `minFreeSpaceGB`, `logPath`, `taskName`,
+`taskTime`, `taskDays`, `taskEveryHours` e `description` (usada só na listagem).
+
+### Verificação pós-cópia
+
+```powershell
+.\BackupDocuments.ps1 -Verify
+.\BackupDocuments.ps1 -RcloneRemote "gdrive:Backup/Documents" -Verify
+```
+
+No destino local o script repete o `robocopy` em modo lista (`/L`): se ainda
+houver algo a copiar, avisa e devolve o código `17`. Na nuvem executa
+`rclone check --one-way` com os mesmos filtros.
+
+### Restauração
+
+```powershell
+.\BackupDocuments.ps1 -ListSnapshots
+.\BackupDocuments.ps1 -RestoreSnapshot latest
+.\BackupDocuments.ps1 -RestoreSnapshot 2026-12-01_200000 -RestoreTarget "D:\Restaurado"
+.\BackupDocuments.ps1 -RestoreSnapshot latest -Force -WhatIf
+```
+
+Sem `-RestoreTarget`, o conteúdo volta para `<origem>_restaurado` — uma cópia,
+sem apagar nada. Se o destino for a própria origem, a restauração é exata
+(`/MIR`): arquivos criados depois do snapshot são removidos e o script pede
+confirmação (`-Force` pula a pergunta, `-WhatIf` apenas simula).
+
+### Execução elevada
+
+`-BackupMode` (`/ZB`) exige o privilégio *Arquivos de Backup e Restauração*.
+Com `-RunAsAdmin` o script pede elevação no UAC e devolve o código de saída do
+processo elevado:
+
+```powershell
+.\BackupDocuments.ps1 -RunAsAdmin -BackupMode
+```
+
 ### Filtros
 
 ```powershell
@@ -111,7 +164,9 @@ modo personalizado são feitas pelo próprio PowerShell. Opções:
 [8] Backup versionado (-Snapshot)
 [9] Backup com notificacao (-Notify)
 [A] Abrir log padrao
-[B] Agendar tarefa diaria (pergunta origem, destino e horario)
+[B] Agendar tarefa (pergunta origem, destino, horario e dias)
+[P] Executar perfil salvo (backup.profiles.json)
+[R] Restaurar snapshot
 [0] Sair
 ```
 
@@ -135,6 +190,21 @@ Sem prompts, para uso em scripts ou no Agendador, informe os valores direto:
 
 O horário aceita `7:30` e é gravado como `07:30`; valores inválidos são recusados
 até você informar um horário no formato HH:mm.
+
+Também dá para escolher dias da semana ou repetir por hora:
+
+```powershell
+.\BackupDocuments.ps1 -RegisterTask -TaskTime "07:30" -TaskDays seg,qua,sex
+.\BackupDocuments.ps1 -RegisterTask -TaskEveryHours 4 -TaskTime "08:00"
+```
+
+Com `-Custom`, depois de origem/destino/horário o script pergunta os dias
+(`seg,qua,sex`; Enter = todos os dias) e o intervalo em horas (Enter = nenhum).
+`-TaskEveryHours` tem prioridade sobre `-TaskDays`. Os dias aceitam `seg`,
+`ter`, `qua`, `qui`, `sex`, `sab`, `dom`, os nomes completos em português e as
+abreviações em inglês (`mon`, `tue`, ...); o `schtasks` recebe `MON,WED,...`.
+Use `-WhatIf` junto de `-RegisterTask` para ver o comando completo sem criar
+a tarefa.
 
 O comando registrado é `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
 "<caminho>\BackupDocuments.ps1" <parâmetros>`. Use `-WhatIf` junto com
@@ -161,6 +231,7 @@ ambiente para o `pause` final não travar a execução.
 | `-MaxLogSizeMB` | `5` | Tamanho máximo do log antes de rotacionar. Use `0` para desativar. |
 | `-KeepRotatedLogs` | `5` | Quantidade de logs `.bak` mantidos. Use `0` para nunca apagar. |
 | `-KeepSnapshots` | `7` | Quantidade de pastas de snapshot mantidas em `-Snapshot`. |
+| `-SnapshotKeepDays` | `0` | Remove snapshots mais antigos que N dias (`0` desativa). |
 | `-MinFreeSpaceGB` | `1` | Espaço livre mínimo exigido no destino antes de copiar. |
 | `-ListOnly` | desligado | Adiciona `/L` ao `robocopy` e `--dry-run` ao `rclone` (também aceita `-WhatIf`). |
 | `-Mirror` | desligado | `/MIR` no `robocopy` e `sync` no `rclone`. Remove extras no destino. |
@@ -171,9 +242,21 @@ ambiente para o `pause` final não travar a execução.
 | `-CloudOnly` | desligado | Executa apenas o `rclone` (padrão `gdrive:Backup/Documents`). |
 | `-Custom` | desligado | Pergunta origem, destino e filtros antes de executar. |
 | `-CloudCustom` | desligado | Pergunta origem, destino remoto e filtros e usa apenas `rclone`. |
-| `-RegisterTask` | desligado | Registra a tarefa diária e encerra sem copiar. Com `-Custom`/`-CloudCustom`, pergunta origem, destino e horário. |
+| `-Verify` | desligado | Confere origem e destino ao final; diferenças devolvem `17`. |
+| `-RunAsAdmin` | desligado | Reexecuta elevado via UAC e propaga o código de saída. |
+| `-Profile` | vazio | Carrega configuração do arquivo de perfis. |
+| `-ConfigPath` | `backup.profiles.json` | Arquivo de perfis (ao lado do script). |
+| `-ListProfiles` | desligado | Lista os perfis e encerra. |
+| `-ListSnapshots` | desligado | Lista os snapshots do destino (nome e tamanho) e encerra. |
+| `-RestoreSnapshot` | vazio | Restaura o snapshot informado (nome da pasta ou `latest`). |
+| `-RestoreTarget` | `<origem>_restaurado` | Pasta de destino da restauração. |
+| `-RestoreCustom` | desligado | Pergunta snapshot e destino antes de restaurar (usado pelo menu). |
+| `-Force` | desligado | Não pede confirmação ao restaurar sobre a própria origem. |
+| `-RegisterTask` | desligado | Registra a tarefa (diária, semanal ou por hora) e encerra sem copiar. Com `-Custom`/`-CloudCustom`, pergunta origem, destino, horário, dias e intervalo. |
 | `-TaskName` | `Backup de Documentos` | Nome da tarefa no Agendador. |
 | `-TaskTime` | `20:00` | Horário da tarefa, no formato `HH:mm` (`7:30` é normalizado para `07:30`). |
+| `-TaskDays` | vazio | Dias da semana da tarefa (`seg,qua,sex`); vazio = todos os dias. |
+| `-TaskEveryHours` | `0` | Repete a cada N horas (1 a 23); tem prioridade sobre `-TaskDays`. |
 
 ## Flags usadas
 
@@ -217,8 +300,9 @@ execução apenas avisa e termina sem copiar.
 | Código | Significado |
 |---|---|
 | `0` | Sucesso. |
-| `1` | Falha do `rclone`, espaço livre insuficiente ou erro interno (origem/destino inválidos, `rclone` ausente). |
+| `1` | Falha do `rclone`, espaço livre insuficiente, elevação recusada ou erro interno (origem/destino inválidos, `rclone` ausente). |
 | `8` a `15` | Código devolvido pelo `robocopy` (falhas na cópia). |
+| `17` | Verificação pós-cópia (`-Verify`) encontrou diferenças. |
 
 Quando as etapas local e nuvem rodam juntas, o script retorna o maior código
 obtido, então uma falha parcial nunca é reportada como sucesso.
@@ -235,6 +319,19 @@ Invoke-Pester -Script .\tests\BackupDocuments.Tests.ps1
 O script pode ser carregado com *dot-sourcing* (`. .\BackupDocuments.ps1`)
 porque a execução só acontece quando ele é chamado diretamente — é assim que os
 testes acessam as funções.
+
+Os testes de integração executam o script de verdade em pastas temporárias
+(cópia incremental, filtros, espelho, snapshots, retenção por dias, verificação,
+restauração, perfis, nuvem com `:local:` e propagação do código de saída do
+`robocopy`):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Integration.ps1
+```
+
+Nada é criado fora da pasta temporária e a tarefa agendada é exercitada apenas
+com `-WhatIf`. Os cenários de nuvem são pulados quando o `rclone` não está
+instalado.
 
 ## Segurança
 
@@ -256,7 +353,10 @@ testes acessam as funções.
   duas coisas na mesma execução).
 - `-BackupMode` (`/ZB`) só funciona com o privilégio *Arquivos de Backup e
   Restauração*; em conta comum o robocopy retorna 16 sem copiar nada. Por isso o
-  padrão continua sendo `/Z`.
+  padrão continua sendo `/Z`; use `-RunAsAdmin` para elevar.
+- `-RestoreSnapshot` sobre a própria origem é destrutivo por definição (o destino
+  fica igual ao snapshot). Rode com `-WhatIf` antes e prefira uma pasta separada
+  quando quiser recuperar apenas alguns arquivos.
 - Execute o script diretamente (`.\\BackupDocuments.ps1`) em vez de fazer
   *dot-sourcing* quando quiser que o código de saída seja propagado ao `Run.bat`
   e ao Agendador de Tarefas.
@@ -265,11 +365,13 @@ testes acessam as funções.
 
 ```text
 .
-├── BackupDocuments.ps1          # script principal
-├── menu.bat                     # menu interativo no Windows
-├── Run.bat                      # atalho para execução no Windows
+├── BackupDocuments.ps1             # script principal
+├── backup.profiles.example.json    # exemplo de perfis (-Profile)
+├── menu.bat                        # menu interativo no Windows
+├── Run.bat                         # atalho para execução no Windows
 ├── tests/
-│   └── BackupDocuments.Tests.ps1
+│   ├── BackupDocuments.Tests.ps1   # testes de unidade (Pester)
+│   └── Integration.ps1             # testes de integração
 ├── README.md
 └── .gitignore
 ```
