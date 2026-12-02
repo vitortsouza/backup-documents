@@ -1,19 +1,22 @@
 # Backup de Documentos (Windows)
 
-Script PowerShell para copiar a pasta de documentos do usuário para uma pasta de backup local usando `robocopy`.
+Script PowerShell para copiar a pasta de documentos do usuário para um destino local e/ou para a nuvem com `robocopy` e `rclone`, com modo versionado, verificação de espaço livre, log com rotação, notificação e agendamento.
 
 ## Requisitos
 
 - Windows com PowerShell 5.1 ou superior.
 - `robocopy` disponível (nativo do Windows).
 - *(Opcional)* `rclone` instalado e com o remote `gdrive` configurado via `rclone config` para backup no Google Drive.
+- *(Opcional, apenas para os testes)* módulo `Pester` 3.4 ou superior.
 
 ## Padrões
 
 - Origem: `%USERPROFILE%\Documents`
 - Destino: `C:\Backup\Documents`
 - Pastas excluídas: `Imagens`, `Pictures`, `Videos`, `Music`, `Músicas`
-- Log: `%TEMP%\BackupDocuments.log` (acrescentado a cada execução, com rotação automática acima de `5 MB`)
+- Log: `%TEMP%\BackupDocuments.log` (acrescentado a cada execução)
+- Rotação do log acima de `5 MB`, mantendo os `5` arquivos `.bak` mais recentes
+- Espaço livre mínimo exigido no destino: `1 GB`
 
 ## Uso
 
@@ -27,10 +30,12 @@ Ou execute pelo PowerShell:
 .\BackupDocuments.ps1
 ```
 
-### Personalizando
+### Modos de operação
+
+Cópia incremental (padrão), sem remover nada do destino:
 
 ```powershell
-.\BackupDocuments.ps1 -Source "D:\Documentos" -Destination "E:\Backup\Documentos"
+.\BackupDocuments.ps1
 ```
 
 Somente listar o que seria copiado, sem copiar (aceita `-ListOnly` ou `-WhatIf`):
@@ -40,92 +45,231 @@ Somente listar o que seria copiado, sem copiar (aceita `-ListOnly` ou `-WhatIf`)
 .\BackupDocuments.ps1 -WhatIf
 ```
 
-Excluir outras pastas e arquivos:
-
-```powershell
-.\BackupDocuments.ps1 -ExcludeDirs "Temp", "Cache", "Node_Modules" -ExcludeFiles "*.tmp", "~$*"
-```
-
 Espelhar a origem no destino (remove arquivos extras do destino; use com cautela):
 
 ```powershell
 .\BackupDocuments.ps1 -Mirror
 ```
 
-Usar outro log:
+Backup versionado: cada execução grava uma pasta datada (`yyyy-MM-dd_HHmmss`) e mantém apenas as mais recentes:
+
+```powershell
+.\BackupDocuments.ps1 -Snapshot -KeepSnapshots 5
+```
+
+Backup local **e** na nuvem (basta informar o destino remoto):
+
+```powershell
+.\BackupDocuments.ps1 -RcloneRemote "gdrive:Backup/Documents"
+```
+
+Somente nuvem, sem copiar localmente:
+
+```powershell
+.\BackupDocuments.ps1 -CloudOnly
+```
+
+Com versões também na nuvem, o script adiciona `--backup-dir
+<remote>_versoes/aaaa-mm-dd` — um diretório **irmão** do destino, porque o rclone
+recusa um `--backup-dir` dentro do próprio destino. As versões substituídas ficam
+guardadas lá:
+
+```powershell
+.\BackupDocuments.ps1 -Snapshot -RcloneRemote "gdrive:Backup/Documents"
+```
+
+### Filtros
+
+```powershell
+.\BackupDocuments.ps1 -ExcludeDirs "Temp", "Cache", "Node_Modules" -ExcludeFiles "*.tmp", "~$*"
+.\BackupDocuments.ps1 -IncludeFiles "*.pdf", "*.docx"
+```
+
+`-IncludeFiles` vale nos dois destinos: usa `/IF` no `robocopy` e `--include` no `rclone`.
+
+### Log
 
 ```powershell
 .\BackupDocuments.ps1 -LogPath "E:\Backup\backup.log"
+.\BackupDocuments.ps1 -LogPath ""                 # desativa o log
+.\BackupDocuments.ps1 -MaxLogSizeMB 20 -KeepRotatedLogs 10
 ```
 
-Desativar o log:
+## Menu interativo
 
-```powershell
-.\BackupDocuments.ps1 -LogPath ""
+`menu.bat` apenas escolhe o modo e chama o script com `-File`; as perguntas do
+modo personalizado são feitas pelo próprio PowerShell. Opções:
+
+```text
+[1] Backup padrao (local, incremental)
+[2] Simular backup (-ListOnly)
+[3] Backup personalizado (origem/destino/filtros)
+[4] Espelhar pasta (-Mirror)
+[5] Backup local + Google Drive
+[6] Somente Google Drive (rclone - gdrive)
+[7] Google Drive personalizado
+[8] Backup versionado (-Snapshot)
+[9] Backup com notificacao (-Notify)
+[A] Abrir log padrao
+[B] Agendar tarefa diaria (pergunta origem, destino e horario)
+[0] Sair
 ```
-
-## Parâmetros
-
-| Parâmetro | Padrão | Descrição |
-|---|---|---|
-| `-Source` | `$HOME\Documents` | Pasta de origem. |
-| `-Destination` | `C:\Backup\Documents` | Pasta de destino. |
-| `-ExcludeDirs` | `Imagens`, `Pictures`, `Videos`, `Music`, `Músicas` | Nomes de pastas ignoradas pelo `robocopy`. |
-| `-ExcludeFiles` | vazio (`@()`) | Padrões ou nomes de arquivos ignorados pelo `robocopy` (`/XF`) e `rclone` (`--exclude`). |
-| `-IncludeFiles` | vazio (`@()`) | Padrões de arquivos incluídos exclusivamente no `rclone` (`--include`). |
-| `-LogPath` | `%TEMP%\BackupDocuments.log` | Arquivo de log. Use `""` para desativar. |
-| `-MaxLogSizeMB` | `5` | Tamanho máximo do log em MB antes de rotacionar para `.bak`. Use `0` para desativar a rotação. |
-| `-ListOnly` | desligado | Adiciona `/L` ao `robocopy` para apenas listar (também suporta `-WhatIf`). |
-| `-Mirror` | desligado | Usa `/MIR` em vez de `/E /XO` para espelhar a origem e remover extras no destino. |
-| `-Notify` | desligado | Exibe notificação toast ao concluir (requer o módulo `BurntToast`). |
-| `-RcloneRemote` | vazio (`""`) | Destino remoto do `rclone` (ex.: `gdrive:Backup/Documents`). Envia apenas arquivos novos e alterados (`copy --update`). |
-| `-CloudOnly` | desligado | Executa apenas o backup via `rclone`, pulando o `robocopy` local (padrão `gdrive:Backup/Documents`). |
-
-## Flags do robocopy
-
-- `/E`: inclui subpastas, inclusive vazias (modo padrão).
-- `/MIR`: espelha a árvore de diretórios e remove arquivos extras no destino (quando `-Mirror` está ativo).
-- `/Z`: permite retomar transferências interrompidas.
-- `/R:2` e `/W:5`: limitam tentativas e espera entre elas.
-- `/XO`: não sobrescreve arquivos mais novos no destino (modo padrão).
-- `/XJ`: ignora junções e pontos de junção.
-- `/XD`: exclui as pastas informadas.
-- `/XF`: exclui os arquivos informados.
-- `/L`: apenas lista, sem copiar.
-- `/LOG+` e `/TEE`: gravam o log e também mostram a saída no console.
-
-## Códigos de saída
-
-O script considera sucesso os códigos `0` a `7` do `robocopy`. Códigos `8` ou maiores são tratados como erro e retornados ao chamador.
 
 ## Agendamento
 
-No Agendador de Tarefas do Windows, use:
+O script registra a tarefa diária sozinho. Com `-Custom` ele **pergunta origem,
+destino e horário** (Enter aceita o valor exibido entre colchetes):
+
+```powershell
+.\BackupDocuments.ps1 -RegisterTask -Custom
+.\BackupDocuments.ps1 -RegisterTask -Custom -Notify
+.\BackupDocuments.ps1 -RegisterTask -CloudCustom     # origem, destino rclone e horário
+```
+
+Sem prompts, para uso em scripts ou no Agendador, informe os valores direto:
+
+```powershell
+.\BackupDocuments.ps1 -RegisterTask -Source "D:\Docs" -Destination "E:\Backup" -TaskTime "07:30"
+.\BackupDocuments.ps1 -RegisterTask -TaskTime "07:30" -TaskName "Backup diário" -Notify
+```
+
+O horário aceita `7:30` e é gravado como `07:30`; valores inválidos são recusados
+até você informar um horário no formato HH:mm.
+
+O comando registrado é `powershell.exe -NoProfile -ExecutionPolicy Bypass -File
+"<caminho>\BackupDocuments.ps1" <parâmetros>`. Use `-WhatIf` junto com
+`-RegisterTask` para apenas ver o comando que seria registrado. Se o
+`schtasks.exe` recusar a criação, registre manualmente no Agendador de Tarefas:
 
 ```text
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\caminho\para\BackupDocuments.ps1"
 ```
 
+Para uso em tarefas agendadas com `Run.bat`, defina `BACKUP_NO_PAUSE=1` no
+ambiente para o `pause` final não travar a execução.
+
+## Parâmetros
+
+| Parâmetro | Padrão | Descrição |
+|---|---|---|
+| `-Source` | `$HOME\Documents` | Pasta de origem (ou arquivo, com `-CloudOnly`). |
+| `-Destination` | `C:\Backup\Documents` | Pasta de destino local. |
+| `-ExcludeDirs` | `Imagens`, `Pictures`, `Videos`, `Music`, `Músicas` | Nomes de pastas ignoradas (`/XD` e `--exclude`). |
+| `-ExcludeFiles` | vazio (`@()`) | Padrões de arquivos ignorados (`/XF` e `--exclude`). No `rclone` também são excluídos `~$*`, `*.tmp`, `Thumbs.db` e `desktop.ini`. |
+| `-IncludeFiles` | vazio (`@()`) | Padrões de arquivos incluídos (`/IF` e `--include`). |
+| `-LogPath` | `%TEMP%\BackupDocuments.log` | Arquivo de log. Use `""` para desativar. |
+| `-MaxLogSizeMB` | `5` | Tamanho máximo do log antes de rotacionar. Use `0` para desativar. |
+| `-KeepRotatedLogs` | `5` | Quantidade de logs `.bak` mantidos. Use `0` para nunca apagar. |
+| `-KeepSnapshots` | `7` | Quantidade de pastas de snapshot mantidas em `-Snapshot`. |
+| `-MinFreeSpaceGB` | `1` | Espaço livre mínimo exigido no destino antes de copiar. |
+| `-ListOnly` | desligado | Adiciona `/L` ao `robocopy` e `--dry-run` ao `rclone` (também aceita `-WhatIf`). |
+| `-Mirror` | desligado | `/MIR` no `robocopy` e `sync` no `rclone`. Remove extras no destino. |
+| `-Snapshot` | desligado | Grava uma pasta datada por execução; na nuvem usa `--backup-dir`. |
+| `-BackupMode` | desligado | Troca `/Z` por `/ZB` para copiar arquivos abertos. Exige privilégio de backup (conta administrativa); sem ele o robocopy falha com código 16. |
+| `-Notify` | desligado | Notifica ao final (BurntToast, `msg.exe` ou console). |
+| `-RcloneRemote` | vazio | Destino remoto do `rclone` (ex.: `gdrive:Backup/Documents`). Sem `-CloudOnly`, o backup local também é feito. |
+| `-CloudOnly` | desligado | Executa apenas o `rclone` (padrão `gdrive:Backup/Documents`). |
+| `-Custom` | desligado | Pergunta origem, destino e filtros antes de executar. |
+| `-CloudCustom` | desligado | Pergunta origem, destino remoto e filtros e usa apenas `rclone`. |
+| `-RegisterTask` | desligado | Registra a tarefa diária e encerra sem copiar. Com `-Custom`/`-CloudCustom`, pergunta origem, destino e horário. |
+| `-TaskName` | `Backup de Documentos` | Nome da tarefa no Agendador. |
+| `-TaskTime` | `20:00` | Horário da tarefa, no formato `HH:mm` (`7:30` é normalizado para `07:30`). |
+
+## Flags usadas
+
+### robocopy
+
+- `/E`: inclui subpastas, inclusive vazias (modo padrão).
+- `/MIR`: espelha a árvore e remove arquivos extras no destino (`-Mirror`).
+- `/Z`: permite retomar transferências interrompidas (padrão).
+- `/ZB`: modo reiniciável com queda para o modo de backup, usado apenas com `-BackupMode`; copia arquivos abertos (Word, Outlook), mas exige o privilégio *Arquivos de Backup e Restauração* — sem ele o robocopy aborta com código 16.
+- `/R:2` e `/W:5`: limitam tentativas e espera entre elas.
+- `/XO`: não sobrescreve arquivos mais novos no destino (modo padrão).
+- `/XJ`: ignora junções e pontos de junção.
+- `/XD`, `/XF`: excluem pastas e arquivos.
+- `/IF`: inclui apenas os padrões informados em `-IncludeFiles`.
+- `/L`: apenas lista, sem copiar.
+- `/LOG+` e `/TEE`: gravam o log e também mostram a saída no console.
+
+### rclone
+
+- `copy` (padrão) ou `sync` (`-Mirror`).
+- `--update` não sobrescreve arquivos mais novos no destino (modo `copy`).
+- `--fast-list`, `--create-empty-src-dirs`, `--retries 3`, `--transfers 4`.
+- `--exclude` / `--include` para os filtros.
+- `--backup-dir` no modo `-Snapshot` (em `<remote>_versoes/aaaa-mm-dd`; não funciona quando `-RcloneRemote` é a raiz do remote, sem caminho).
+
+## Notificações
+
+Com `-Notify`, o script tenta, nesta ordem: módulo `BurntToast`, `msg.exe` e
+saída no console. A mensagem informa quais destinos foram usados (local,
+snapshot e/ou nuvem) e o título muda para "Backup com erros" quando alguma
+etapa falha. Uma falha de notificação nunca derruba o backup.
+
+## Concorrência
+
+Uma trava nomeada (mutex) impede que duas execuções usem o mesmo destino ao
+mesmo tempo — por exemplo, tarefa agendada e duplo clique simultâneos. A segunda
+execução apenas avisa e termina sem copiar.
+
+## Códigos de saída
+
+| Código | Significado |
+|---|---|
+| `0` | Sucesso. |
+| `1` | Falha do `rclone`, espaço livre insuficiente ou erro interno (origem/destino inválidos, `rclone` ausente). |
+| `8` a `15` | Código devolvido pelo `robocopy` (falhas na cópia). |
+
+Quando as etapas local e nuvem rodam juntas, o script retorna o maior código
+obtido, então uma falha parcial nunca é reportada como sucesso.
+
+## Testes
+
+Os testes de unidade usam Pester (sintaxe posicional, compatível com Pester
+3.4/4.x):
+
+```powershell
+Invoke-Pester -Script .\tests\BackupDocuments.Tests.ps1
+```
+
+O script pode ser carregado com *dot-sourcing* (`. .\BackupDocuments.ps1`)
+porque a execução só acontece quando ele é chamado diretamente — é assim que os
+testes acessam as funções.
+
 ## Segurança
 
 - O script não contém caminhos pessoais, tokens ou senhas.
-- O destino não pode ser igual ou estar dentro da origem; isso evita cópia recursiva.
+- O destino não pode ser igual a, estar dentro de, nem conter a origem; isso
+  evita cópia recursiva e evita que `/MIR` apague a origem.
 - Logs e arquivos temporários são ignorados pelo Git.
 - Prefira um destino de backup fora do disco ou da pasta de origem.
 
 ## Observações
 
-- O modo padrão copia arquivos novos ou alterados, mas não remove do destino arquivos que foram apagados da origem.
-- O modo `-Mirror` (`/MIR`) exclui arquivos extras no destino e solicita confirmação quando usado com `-Confirm`.
-- Execute o script diretamente (`.\BackupDocuments.ps1`) em vez de fazer *dot-sourcing* (`. .\BackupDocuments.ps1`), pois ele utiliza `exit` para retornar o código de saída ao `Run.bat` e ao Agendador de Tarefas.
+- O modo padrão copia arquivos novos ou alterados, mas não remove do destino
+  arquivos que foram apagados da origem.
+- O modo `-Mirror` (`/MIR`, e `sync` no `rclone`) exclui arquivos extras no
+  destino e pede confirmação quando usado com `-Confirm`.
+- Por padrão o backup é sincronização, não versionamento: um arquivo corrompido
+  na origem sobrescreve a cópia boa. Use `-Snapshot` para manter versões.
+- `-Snapshot` substitui a cópia incremental pelo snapshot datado (não faz as
+  duas coisas na mesma execução).
+- `-BackupMode` (`/ZB`) só funciona com o privilégio *Arquivos de Backup e
+  Restauração*; em conta comum o robocopy retorna 16 sem copiar nada. Por isso o
+  padrão continua sendo `/Z`.
+- Execute o script diretamente (`.\\BackupDocuments.ps1`) em vez de fazer
+  *dot-sourcing* quando quiser que o código de saída seja propagado ao `Run.bat`
+  e ao Agendador de Tarefas.
 
 ## Estrutura
 
 ```text
 .
-├── BackupDocuments.ps1   # script principal
-├── menu.bat              # menu interativo no Windows
-├── Run.bat               # atalho para execução no Windows
+├── BackupDocuments.ps1          # script principal
+├── menu.bat                     # menu interativo no Windows
+├── Run.bat                      # atalho para execução no Windows
+├── tests/
+│   └── BackupDocuments.Tests.ps1
 ├── README.md
 └── .gitignore
 ```
